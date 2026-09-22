@@ -106,6 +106,9 @@ module LanguageService =
             {
                 LimitToProjects: string array option
                 TestCaseFilter: string option
+                /// Names the tests to run on Microsoft.Testing.Platform, by the uid each was
+                /// discovered under. `None` runs every test of the projects being run.
+                TestUids: string array option
                 AttachDebugger: bool
             }
 
@@ -797,6 +800,7 @@ Consider:
         (onAttachDebugger: ProcessId -> JS.Promise<bool>)
         (projectSubset: string array option)
         (testCaseFilter: string option)
+        (testUids: string array option)
         (attachDebugger: bool)
         =
         match client with
@@ -822,6 +826,7 @@ Consider:
                 {
                     LimitToProjects = projectSubset
                     TestCaseFilter = testCaseFilter
+                    TestUids = testUids
                     AttachDebugger = attachDebugger
                 }
 

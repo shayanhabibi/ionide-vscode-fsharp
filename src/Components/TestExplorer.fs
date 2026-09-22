@@ -237,6 +237,10 @@ type TestItem with
 
     member this.TestFramework: string = this?testFramework
 
+    /// Addresses this test to Microsoft.Testing.Platform. A grouping node and a test run under
+    /// VSTest carry `None`.
+    member this.PlatformUid: string option = this?platformUid |> Option.ofObj
+
 [<RequireQualifiedAccess; StringEnum(CaseRules.None)>]
 type TestResultOutcome =
     | NotExecuted
@@ -848,6 +852,7 @@ module TestItem =
 
     type TestItemBuilder =
         {
+           
             id: TestId
             label: string
             uri: Uri option
@@ -855,6 +860,10 @@ module TestItem =
             children: TestItem array
             // i.e. NUnit. Used for an Nunit-specific workaround
             testFramework: TestFrameworkId option
+       
+            /// Addresses the test to Microsoft.Testing.Platform, which names a test to run by uid
+            /// rather than by a filter expression.
+            platformUid: string option
         }
 
     type TestItemFactory = TestItemBuilder -> TestItem
@@ -871,6 +880,10 @@ module TestItem =
 
             match builder.testFramework with
             | Some frameworkId -> testItem?testFramework <- frameworkId
+            | None -> ()
+
+            match builder.platformUid with
+            | Some uid -> testItem?platformUid <- uid
             | None -> ()
 
             testItem
@@ -896,6 +909,7 @@ module TestItem =
                     range = location |> LocationRecord.tryGetRange
                     children = namedNode.Children |> Array.map recurse
                     testFramework = None
+                    platformUid = None
                 }
 
         recurse hierarchy
@@ -934,6 +948,7 @@ module TestItem =
                         range = range
                         children = t.childs |> Array.map (fun n -> recurse fullName (Some t.moduleType) n)
                         testFramework = t?``type``
+                        platformUid = None
                     }
 
             ti
@@ -954,6 +969,7 @@ module TestItem =
                 range = None
                 children = children
                 testFramework = None
+                platformUid = None
             }
 
 
@@ -1009,14 +1025,14 @@ module TestItem =
                         testFramework =
                             namedNode.Data
                             |> Option.bind (fun t -> t.ExecutorUri |> TestFrameworkId.tryFromExecutorUri)
+                        platformUid = namedNode.Data |> Option.bind (fun dto -> dto.PlatformUid)
                     }
 
             recurse hierarchy
 
         /// The tree the server reported, linked through `ParentId`.
         let hierarchyOfDtos (flatTests: TestItemDTO array) : TestName.NameHierarchy<TestItemDTO> array =
-            let byParent =
-                flatTests |> Array.groupBy (fun dto -> dto.ParentId) |> Map.ofArray
+            let byParent = flatTests |> Array.groupBy (fun dto -> dto.ParentId) |> Map.ofArray
 
             let childrenOf parentId =
                 byParent |> Map.tryFind parentId |> Option.defaultValue [||]
@@ -1137,6 +1153,7 @@ module TestItem =
                             range = maybeLocation |> LocationRecord.tryGetRange
                             children = [||]
                             testFramework = None
+                            platformUid = None
                         }
 
             collection.add (testItem)
@@ -1214,6 +1231,7 @@ module TestDiscovery =
                         range = withUri.range
                         children = target.children.TestItems()
                         testFramework = withUri?testFramework
+                        platformUid = target.PlatformUid
                     }
 
             (replacementItem, withUri)
@@ -1371,6 +1389,7 @@ module TestDiscovery =
                 testItemFactory
                     { testItemBuilder with
                         testFramework = detectedTestFramework
+                        platformUid = None
                     }
 
             let testHierarchy =
@@ -1608,6 +1627,7 @@ module Interactions =
                 testItemFactory
                     { ti with
                         testFramework = testResult.TestFramework
+                        platformUid = None
                     }
 
             TestItem.getOrMakeHierarchyPath
@@ -1955,10 +1975,20 @@ module Interactions =
                 let onAttachDebugger (processId: int) =
                     VSCodeActions.launchDebugger (string processId)
 
-                let filterExpression, projectSubset =
+                /// Names the selected tests to Microsoft.Testing.Platform, which runs a test by
+                /// uid rather than by a filter expression. A grouping node holds no uid of its
+                /// own, so a selection is read as the runnable tests under it.
+                let testUids (selectedCases: TestItem seq) =
+                    selectedCases
+                    |> Array.ofSeq
+                    |> TestItem.runnableFromArray
+                    |> Array.choose (fun test -> test.PlatformUid)
+                    |> Array.distinct
+
+                let filterExpression, projectSubset, uids =
                     match req.``include`` with
-                    | None -> None, None
-                    | Some selectedCases when Seq.isEmpty selectedCases -> None, None
+                    | None -> None, None, None
+                    | Some selectedCases when Seq.isEmpty selectedCases -> None, None, None
                     | Some selectedCases ->
                         let filter =
                             selectedCases
@@ -1974,7 +2004,7 @@ module Interactions =
                             |> Array.ofSeq
                             |> Some
 
-                        filter, projectSubset
+                        filter, projectSubset, Some(testUids selectedCases)
 
                 logger.Debug($"Test Filter Expression: {filterExpression}")
 
@@ -1986,6 +2016,7 @@ module Interactions =
                         onAttachDebugger
                         projectSubset
                         filterExpression
+                        uids
                         shouldDebug
 
                 mergeResults TrimMissing.Trim runResult.Data
